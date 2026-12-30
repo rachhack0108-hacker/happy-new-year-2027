@@ -2640,9 +2640,9 @@
     </button>
 
     <div class="hud-controls">
-      <button type="button" class="hud-btn" id="audio-toggle" aria-pressed="false" aria-label="Toggle sound effects">
+      <button type="button" class="hud-btn" id="audio-toggle" aria-pressed="false" aria-label="Toggle background music">
         <span class="sound-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="hide-sm" id="audio-label">Sound Off</span>
+        <span class="hide-sm" id="audio-label">Music Off</span>
       </button>
 
       <button type="button" class="hud-btn hud-btn--accent" id="show-btn" aria-label="Launch fireworks sky show">
@@ -3254,34 +3254,198 @@
     }
 
     /* =========================================================================
-       UPGRADED WEB AUDIO ENGINE (Distant Thump, Crackle, Paper Flip, Celesta)
+       UPGRADED WEB AUDIO ENGINE (Melodious Music + Cracker SFX + Celesta)
        ========================================================================= */
     const Sound = {
       ctx: null,
       enabled: CONFIG.defaultAudioEnabled,
       noise: null,
+      musicGain: null,
+      reverbIn: null,
+      musicTimer: null,
+      musicStep: 0,
+      musicPlaying: false,
 
       ensure() {
         if (!this.ctx) {
           const AC = window.AudioContext || window.webkitAudioContext;
           if (!AC) return false;
           this.ctx = new AC();
-          const len = this.ctx.sampleRate * 1.4;
+          const len = this.ctx.sampleRate * 1.6;
           const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
           const data = buf.getChannelData(0);
           for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
           this.noise = buf;
+
+          // Warm ambient delay/reverb bus for melodious music
+          this.musicGain = this.ctx.createGain();
+          this.musicGain.gain.value = 0;
+          this.musicGain.connect(this.ctx.destination);
+
+          const delay = this.ctx.createDelay(1.0);
+          delay.delayTime.value = 0.36;
+          const fb = this.ctx.createGain();
+          fb.gain.value = 0.38;
+          const damp = this.ctx.createBiquadFilter();
+          damp.type = "lowpass";
+          damp.frequency.value = 2100;
+          const wet = this.ctx.createGain();
+          wet.gain.value = 0.42;
+
+          this.reverbIn = this.ctx.createGain();
+          this.reverbIn.connect(this.musicGain);
+          this.reverbIn.connect(delay);
+          delay.connect(damp);
+          damp.connect(fb);
+          fb.connect(delay);
+          damp.connect(wet);
+          wet.connect(this.musicGain);
         }
         if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
         return true;
+      },
+
+      playMusicNote(freq, startTime, dur, vol = 0.06, type = "sine") {
+        if (!this.ctx || !this.reverbIn || !freq) return;
+        const o1 = this.ctx.createOscillator();
+        const o2 = this.ctx.createOscillator();
+        o1.type = type;
+        o2.type = "triangle";
+        o1.frequency.setValueAtTime(freq, startTime);
+        o2.frequency.setValueAtTime(freq * 2, startTime);
+
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(2600, startTime);
+        lp.frequency.exponentialRampToValueAtTime(900, startTime + dur);
+
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, startTime);
+        g.gain.linearRampToValueAtTime(vol, startTime + 0.035);
+        g.gain.exponentialRampToValueAtTime(vol * 0.45, startTime + dur * 0.45);
+        g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
+
+        const g2 = this.ctx.createGain();
+        g2.gain.value = 0.16;
+
+        o1.connect(lp);
+        o2.connect(g2);
+        g2.connect(lp);
+        lp.connect(g);
+        g.connect(this.reverbIn);
+
+        o1.start(startTime);
+        o2.start(startTime);
+        o1.stop(startTime + dur + 0.05);
+        o2.stop(startTime + dur + 0.05);
+      },
+
+      playPadChord(freqs, startTime, dur, vol = 0.024) {
+        if (!this.ctx || !this.musicGain) return;
+        freqs.forEach((f, idx) => {
+          const osc = this.ctx.createOscillator();
+          osc.type = idx === 0 ? "sine" : "triangle";
+          osc.frequency.setValueAtTime(f, startTime);
+          osc.detune.setValueAtTime((idx % 2 === 0 ? -4 : 4), startTime);
+
+          const lp = this.ctx.createBiquadFilter();
+          lp.type = "lowpass";
+          lp.frequency.value = 720;
+
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.0001, startTime);
+          g.gain.linearRampToValueAtTime(vol, startTime + 0.85);
+          g.gain.setValueAtTime(vol, startTime + dur - 0.9);
+          g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
+
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(this.musicGain);
+          osc.start(startTime);
+          osc.stop(startTime + dur + 0.08);
+        });
+      },
+
+      startMusic() {
+        if (!this.ensure() || this.musicPlaying) return;
+        this.musicPlaying = true;
+        this.musicStep = 0;
+
+        const now = this.ctx.currentTime;
+        this.musicGain.gain.cancelScheduledValues(now);
+        this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, now);
+        this.musicGain.gain.linearRampToValueAtTime(1.0, now + 0.75);
+
+        // Warm 4-bar Dmaj7 -> Bm7 -> Gmaj7 -> A6 progression (8 steps per bar, 420ms/step)
+        const bars = [
+          {
+            pad: [146.83, 220.00, 277.18, 329.63], // D3 A3 C#4 E4
+            arp: [293.66, 369.99, 440.00, 554.37, 440.00, 369.99, 554.37, 440.00],
+            mel: [739.99, null, 659.25, null, 587.33, null, 659.25, null]
+          },
+          {
+            pad: [123.47, 185.00, 220.00, 293.66], // B2 F#3 A3 D4
+            arp: [246.94, 369.99, 440.00, 587.33, 440.00, 369.99, 587.33, 440.00],
+            mel: [587.33, null, null, 659.25, 739.99, null, 880.00, null]
+          },
+          {
+            pad: [196.00, 246.94, 293.66, 369.99], // G3 B3 D4 F#4
+            arp: [196.00, 293.66, 369.99, 493.88, 369.99, 293.66, 493.88, 369.99],
+            mel: [987.77, null, 880.00, null, 739.99, null, 659.25, null]
+          },
+          {
+            pad: [110.00, 220.00, 277.18, 329.63], // A2 A3 C#4 E4
+            arp: [220.00, 329.63, 440.00, 554.37, 440.00, 329.63, 659.25, 554.37],
+            mel: [659.25, null, 587.33, null, 554.37, null, 659.25, null]
+          }
+        ];
+
+        const STEP_MS = 420;
+        const tickMusic = () => {
+          if (!this.musicPlaying || !this.enabled || !this.ctx) return;
+          const t = this.ctx.currentTime + 0.04;
+          const barIdx = Math.floor(this.musicStep / 8) % bars.length;
+          const beatIdx = this.musicStep % 8;
+          const bar = bars[barIdx];
+
+          if (beatIdx === 0) {
+            this.playPadChord(bar.pad, t, (STEP_MS * 8) / 1000, 0.022);
+          }
+          if (bar.arp[beatIdx]) {
+            this.playMusicNote(bar.arp[beatIdx], t, 1.35, 0.036, "sine");
+          }
+          if (bar.mel[beatIdx]) {
+            this.playMusicNote(bar.mel[beatIdx], t, 1.9, 0.052, "sine");
+          }
+
+          this.musicStep = (this.musicStep + 1) % (bars.length * 8);
+        };
+
+        tickMusic();
+        this.musicTimer = setInterval(tickMusic, STEP_MS);
+      },
+
+      stopMusic() {
+        this.musicPlaying = false;
+        if (this.musicTimer) {
+          clearInterval(this.musicTimer);
+          this.musicTimer = null;
+        }
+        if (this.ctx && this.musicGain) {
+          const now = this.ctx.currentTime;
+          this.musicGain.gain.cancelScheduledValues(now);
+          this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, now);
+          this.musicGain.gain.linearRampToValueAtTime(0.0001, now + 0.45);
+        }
       },
 
       toggle() {
         this.enabled = !this.enabled;
         if (this.enabled) {
           this.ensure();
-          this.chime(587.33, 0.055, 0.9);
-          setTimeout(() => this.chime(880, 0.04, 1.1), 90);
+          this.startMusic();
+        } else {
+          this.stopMusic();
         }
         return this.enabled;
       },
@@ -3304,38 +3468,52 @@
         src.start(t); src.stop(t + 0.28);
       },
 
-      launch() {
-        if (!this.enabled || !this.ctx || !this.noise) return;
+      launch(force = false) {
+        if (!force || !this.ctx || !this.noise) return;
         const t = this.ctx.currentTime;
         const src = this.ctx.createBufferSource();
         src.buffer = this.noise;
         const f = this.ctx.createBiquadFilter();
         f.type = "bandpass";
-        f.frequency.setValueAtTime(620, t);
-        f.frequency.exponentialRampToValueAtTime(2200, t + 0.36);
-        f.Q.value = 3.8;
+        f.frequency.setValueAtTime(680, t);
+        f.frequency.exponentialRampToValueAtTime(2400, t + 0.34);
+        f.Q.value = 4.2;
         const g = this.ctx.createGain();
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.022, t + 0.05);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+        g.gain.linearRampToValueAtTime(0.026, t + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
         src.connect(f); f.connect(g); g.connect(this.ctx.destination);
-        src.start(t); src.stop(t + 0.42);
+        src.start(t); src.stop(t + 0.4);
       },
 
-      burst(intensity = 1, hasCrackle = false) {
-        if (!this.enabled || !this.ctx || !this.noise) return;
+      burst(intensity = 1, hasCrackle = false, force = false) {
+        if (!force || !this.ctx || !this.noise) return;
         const t = this.ctx.currentTime;
+
+        // Crisp initial cracker snap
+        const snap = this.ctx.createBufferSource();
+        snap.buffer = this.noise;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(1400 + Math.random() * 500, t);
+        bp.Q.value = 1.2;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.0001, t);
+        sg.gain.linearRampToValueAtTime(0.14 * intensity, t + 0.006);
+        sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+        snap.connect(bp); bp.connect(sg); sg.connect(this.ctx.destination);
+        snap.start(t); snap.stop(t + 0.16);
 
         // Warm distant chest thump
         const src = this.ctx.createBufferSource();
         src.buffer = this.noise;
         const lp = this.ctx.createBiquadFilter();
         lp.type = "lowpass";
-        lp.frequency.setValueAtTime(260 + Math.random() * 140, t);
+        lp.frequency.setValueAtTime(300 + Math.random() * 140, t);
         lp.frequency.exponentialRampToValueAtTime(52, t + 0.65);
         const g = this.ctx.createGain();
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.11 * intensity, t + 0.018);
+        g.gain.linearRampToValueAtTime(0.13 * intensity, t + 0.018);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
         src.connect(lp); lp.connect(g); g.connect(this.ctx.destination);
         src.start(t); src.stop(t + 0.76);
@@ -3343,32 +3521,30 @@
         // Sub body echo
         const osc = this.ctx.createOscillator();
         osc.type = "sine";
-        osc.frequency.setValueAtTime(88 + Math.random() * 26, t);
+        osc.frequency.setValueAtTime(92 + Math.random() * 24, t);
         osc.frequency.exponentialRampToValueAtTime(34, t + 0.4);
         const og = this.ctx.createGain();
         og.gain.setValueAtTime(0.0001, t);
-        og.gain.linearRampToValueAtTime(0.06 * intensity, t + 0.01);
+        og.gain.linearRampToValueAtTime(0.075 * intensity, t + 0.01);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
         osc.connect(og); og.connect(this.ctx.destination);
         osc.start(t); osc.stop(t + 0.45);
 
         // Sizzling golden crackle tail
-        if (hasCrackle) {
-          const pops = 4 + Math.floor(Math.random() * 5);
-          for (let i = 0; i < pops; i++) {
-            const d = 0.16 + Math.random() * 0.55;
-            const c = this.ctx.createBufferSource();
-            c.buffer = this.noise;
-            const hp = this.ctx.createBiquadFilter();
-            hp.type = "highpass";
-            hp.frequency.value = 3200 + Math.random() * 2600;
-            const cg = this.ctx.createGain();
-            cg.gain.setValueAtTime(0.0001, t + d);
-            cg.gain.linearRampToValueAtTime(0.025 * intensity, t + d + 0.006);
-            cg.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.042);
-            c.connect(hp); hp.connect(cg); cg.connect(this.ctx.destination);
-            c.start(t + d); c.stop(t + d + 0.05);
-          }
+        const pops = (hasCrackle ? 8 : 5) + Math.floor(Math.random() * 5);
+        for (let i = 0; i < pops; i++) {
+          const d = 0.09 + Math.random() * 0.58;
+          const c = this.ctx.createBufferSource();
+          c.buffer = this.noise;
+          const hp = this.ctx.createBiquadFilter();
+          hp.type = "highpass";
+          hp.frequency.value = 3000 + Math.random() * 2800;
+          const cg = this.ctx.createGain();
+          cg.gain.setValueAtTime(0.0001, t + d);
+          cg.gain.linearRampToValueAtTime(0.038 * intensity, t + d + 0.005);
+          cg.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.048);
+          c.connect(hp); hp.connect(cg); cg.connect(this.ctx.destination);
+          c.start(t + d); c.stop(t + d + 0.055);
         }
       },
 
@@ -3668,12 +3844,13 @@
     }
 
     class Rocket {
-      constructor(targetX, targetY, size = 1, style = null) {
+      constructor(targetX, targetY, size = 1, style = null, playSound = false) {
         this.x = targetX + (Math.random() - 0.5) * Math.min(220, width * 0.22);
         this.y = height + 8;
         this.targetY = targetY;
         this.pal = SHELL_PALETTES[Math.floor(Math.random() * SHELL_PALETTES.length)];
         this.size = size;
+        this.playSound = playSound;
         const styles = ["brocade", "peony", "saturn", "crackle", "palm"];
         this.style = style || styles[Math.floor(Math.random() * styles.length)];
 
@@ -3706,7 +3883,7 @@
 
         if (this.vy >= -0.9 || this.y <= this.targetY) {
           this.exploded = true;
-          detonateShell(this.x, this.y, this.pal, this.size, this.style);
+          detonateShell(this.x, this.y, this.pal, this.size, this.style, this.playSound);
         }
       }
       draw() {
@@ -3726,10 +3903,10 @@
       }
     }
 
-    function detonateShell(x, y, pal = null, size = 1, style = "peony") {
+    function detonateShell(x, y, pal = null, size = 1, style = "peony", playSound = false) {
       const palette = pal || SHELL_PALETTES[Math.floor(Math.random() * SHELL_PALETTES.length)];
       const rgb = hexToRgb(palette.glow);
-      Sound.burst(Math.min(1.25, size), style === "crackle" || style === "brocade");
+      if (playSound) Sound.burst(Math.min(1.25, size), style === "crackle" || style === "brocade", true);
 
       // Atmospheric illumination bloom + sky haze wash
       flashes.push({ x, y, r: 120 * size, alpha: 0.28, color: palette.glow });
@@ -3836,9 +4013,9 @@
       }
     }
 
-    function launchRocket(tx, ty, size = 1, style = null) {
-      rockets.push(new Rocket(tx, ty, size, style));
-      Sound.launch();
+    function launchRocket(tx, ty, size = 1, style = null, playSound = false) {
+      rockets.push(new Rocket(tx, ty, size, style, playSound));
+      if (playSound) Sound.launch(true);
     }
 
     function spawnSkyLanterns(count = 10, label = "", startX = null, startY = null) {
@@ -3860,13 +4037,13 @@
       }
     }
 
-    function triggerSkyShow(seconds = 7.5) {
+    function triggerSkyShow(seconds = 7.5, playSound = false) {
       if (showInterval) clearInterval(showInterval);
       showToast("Eyes on the sky");
       const start = Date.now();
 
-      launchRocket(width * 0.26, height * 0.28, 1.05, "brocade");
-      launchRocket(width * 0.74, height * 0.26, 1.05, "peony");
+      launchRocket(width * 0.26, height * 0.28, 1.05, "brocade", playSound);
+      launchRocket(width * 0.74, height * 0.26, 1.05, "peony", playSound);
 
       showInterval = setInterval(() => {
         const elapsed = Date.now() - start;
@@ -3874,16 +4051,16 @@
           clearInterval(showInterval);
           showInterval = null;
           // Grand triple closer
-          launchRocket(width * 0.5, height * 0.22, 1.38, "brocade");
-          setTimeout(() => launchRocket(width * 0.3, height * 0.3, 1.05, "palm"), 180);
-          setTimeout(() => launchRocket(width * 0.7, height * 0.3, 1.05, "saturn"), 300);
+          launchRocket(width * 0.5, height * 0.22, 1.38, "brocade", playSound);
+          setTimeout(() => launchRocket(width * 0.3, height * 0.3, 1.05, "palm", playSound), 180);
+          setTimeout(() => launchRocket(width * 0.7, height * 0.3, 1.05, "saturn", playSound), 300);
           return;
         }
         const x = width * (0.14 + Math.random() * 0.72);
         const y = height * (0.14 + Math.random() * 0.34);
-        launchRocket(x, y, elapsed > 4800 ? 1.18 : 0.88);
+        launchRocket(x, y, elapsed > 4800 ? 1.18 : 0.88, null, playSound);
         if (elapsed > 3200 && Math.random() > 0.45) {
-          setTimeout(() => launchRocket(width * (0.18 + Math.random() * 0.64), height * (0.18 + Math.random() * 0.28), 0.92), 200);
+          setTimeout(() => launchRocket(width * (0.18 + Math.random() * 0.64), height * (0.18 + Math.random() * 0.28), 0.92, null, playSound), 200);
         }
       }, prefersReducedMotion ? 1100 : 540);
     }
@@ -4686,14 +4863,15 @@
     $("audio-toggle").addEventListener("click", () => {
       const on = Sound.toggle();
       $("audio-toggle").setAttribute("aria-pressed", String(on));
-      $("audio-label").textContent = on ? "Sound On" : "Sound Off";
-      showToast(on ? "Sound on" : "Sound muted");
+      $("audio-label").textContent = on ? "Music On" : "Music Off";
+      showToast(on ? "Music playing" : "Music muted");
     });
 
     $("show-btn").addEventListener("click", () => triggerSkyShow(7.5));
     $("wish-sky-btn").addEventListener("click", () => {
+      Sound.ensure();
       spawnSkyLanterns(5);
-      triggerSkyShow(6);
+      triggerSkyShow(6, true);
     });
     $("replay-fireworks-btn").addEventListener("click", () => {
       spawnSkyLanterns(8);
